@@ -335,6 +335,29 @@
   }
   .calendar-help strong { color: var(--ink); }
 
+  .sync-create-btn {
+    width: 100%;
+    margin-bottom: 18px;
+  }
+  .sync-code-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .sync-code-input {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13.5px;
+    letter-spacing: 0.02em;
+  }
+  .sync-status {
+    margin: 12px 0 0;
+    font-size: 13.5px;
+    color: var(--ink-soft);
+    font-weight: 500;
+  }
+  .sync-status.error { color: var(--danger); }
+
   .date-nav {
     display: flex;
     align-items: center;
@@ -936,6 +959,9 @@
   <header class="app-header">
     <h1>Minhas atividades</h1>
     <div class="header-actions">
+      <button class="calendar-settings-btn" id="syncSettingsBtn" type="button" aria-label="Sincronizar entre aparelhos" title="Sincronizar entre aparelhos">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H7a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18 9.5a4.5 4.5 0 0 1-.5 9.5z"/></svg>
+      </button>
       <button class="calendar-settings-btn" id="calendarSettingsBtn" type="button" aria-label="Configurar calendário do Outlook" title="Calendário do Outlook">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M3 9h18"/><path d="M8 3v3M16 3v3"/></svg>
       </button>
@@ -1051,6 +1077,41 @@
       <button type="button" class="calendar-remove-btn hidden" id="calendarRemoveBtn">Remover calendário</button>
     </div>
   </div>
+
+  <div class="sheet-overlay" id="syncSheetOverlay">
+    <div class="sheet" id="syncSheet">
+      <div class="sheet-handle"></div>
+      <h2>Sincronizar entre aparelhos</h2>
+
+      <div id="syncNotLinked">
+        <p class="calendar-help">
+          Gere um código neste aparelho e cole o mesmo código nos outros para manter as atividades e o calendário sincronizados entre eles. Não é uma senha de verdade — quem tiver o código acessa as suas atividades.
+        </p>
+        <button type="button" class="btn btn-primary sync-create-btn" id="syncCreateBtn">Gerar novo código neste aparelho</button>
+
+        <label class="field-label" for="syncCodeInput">Já tem um código de outro aparelho?</label>
+        <input id="syncCodeInput" class="text-input" type="text" placeholder="Cole o código aqui" autocomplete="off" />
+        <p class="sync-status error hidden" id="syncErrorText"></p>
+      </div>
+
+      <div id="syncLinked" class="hidden">
+        <p class="calendar-help">Este aparelho está sincronizado. Cole este código nos outros para linká-los também:</p>
+        <div class="sync-code-row">
+          <input id="syncCodeDisplay" class="text-input sync-code-input" type="text" readonly />
+          <button type="button" class="icon-btn" id="syncCopyBtn" aria-label="Copiar código" title="Copiar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+        </div>
+        <p class="sync-status" id="syncStatusText"></p>
+      </div>
+
+      <div class="sheet-actions">
+        <button class="btn btn-ghost" id="syncSheetCancel">Fechar</button>
+        <button class="btn btn-primary" id="syncConnectBtn">Conectar</button>
+      </div>
+      <button type="button" class="calendar-remove-btn hidden" id="syncDisconnectBtn">Desvincular este aparelho</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -1064,6 +1125,12 @@
   var CALENDAR_CACHE_KEY = "kanban-diario-calendar-cache-v1";
   var CALENDAR_CACHE_TTL = 20 * 60 * 1000;
   var CALENDAR_PROXY = "https://api.allorigins.win/raw?url=";
+
+  var SYNC_ID_KEY = "kanban-diario-sync-id-v1";
+  var SYNC_META_KEY = "kanban-diario-sync-meta-v1";
+  var SYNC_API = "https://jsonblob.com/api/jsonBlob";
+  var SYNC_PUSH_DEBOUNCE_MS = 2000;
+  var SYNC_POLL_INTERVAL_MS = 45000;
 
   var COLUMNS = [
     { id: "pendente", label: "A Fazer" },
@@ -1311,9 +1378,13 @@
     activeTab: load(TAB_KEY, "pendente"),
     selectedDate: todayStr(),
     editingId: null,
-    calendarIcsUrl: ""
+    calendarIcsUrl: "",
+    syncId: ""
   };
   try { state.calendarIcsUrl = localStorage.getItem(CALENDAR_URL_KEY) || ""; } catch (e) {}
+  try { state.syncId = localStorage.getItem(SYNC_ID_KEY) || ""; } catch (e) {}
+
+  var syncMeta = load(SYNC_META_KEY, { lastKnownUpdatedAt: 0 });
 
   state.tasks.forEach(function (t) {
     if (!t.date) t.date = todayStr();
@@ -1327,8 +1398,12 @@
       return fallback;
     }
   }
-  function saveTasks() {
+  function saveTasksLocal() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.tasks)); } catch (e) {}
+  }
+  function saveTasks() {
+    saveTasksLocal();
+    scheduleSyncPush();
   }
   function saveTab() {
     try { localStorage.setItem(TAB_KEY, state.activeTab); } catch (e) {}
@@ -1397,6 +1472,20 @@
   var meetingsRefreshBtn = document.getElementById("meetingsRefreshBtn");
   var meetingsToggle = document.getElementById("meetingsToggle");
   var meetingsCollapsed = false;
+
+  var syncSettingsBtn = document.getElementById("syncSettingsBtn");
+  var syncSheetOverlay = document.getElementById("syncSheetOverlay");
+  var syncNotLinked = document.getElementById("syncNotLinked");
+  var syncLinked = document.getElementById("syncLinked");
+  var syncCreateBtn = document.getElementById("syncCreateBtn");
+  var syncCodeInput = document.getElementById("syncCodeInput");
+  var syncCodeDisplay = document.getElementById("syncCodeDisplay");
+  var syncErrorText = document.getElementById("syncErrorText");
+  var syncCopyBtn = document.getElementById("syncCopyBtn");
+  var syncStatusText = document.getElementById("syncStatusText");
+  var syncSheetCancel = document.getElementById("syncSheetCancel");
+  var syncConnectBtn = document.getElementById("syncConnectBtn");
+  var syncDisconnectBtn = document.getElementById("syncDisconnectBtn");
 
   var selectedPriority = "media";
 
@@ -1776,6 +1865,7 @@
     } catch (e) {}
     closeCalendarSheet();
     loadCalendar(true);
+    scheduleSyncPush();
   });
   calendarRemoveBtn.addEventListener("click", function () {
     state.calendarIcsUrl = "";
@@ -1787,6 +1877,7 @@
     calendarState.error = false;
     closeCalendarSheet();
     renderMeetings();
+    scheduleSyncPush();
   });
   meetingsRefreshBtn.addEventListener("click", function () { loadCalendar(true); });
   meetingsToggle.addEventListener("click", function () {
@@ -1794,6 +1885,200 @@
     meetingsBanner.classList.toggle("collapsed", meetingsCollapsed);
     meetingsToggle.setAttribute("aria-label", meetingsCollapsed ? "Expandir reuniões" : "Recolher reuniões");
     meetingsToggle.setAttribute("title", meetingsCollapsed ? "Expandir" : "Recolher");
+  });
+
+  // ---- Cross-device sync (jsonblob.com, code-based, no login) ----
+  var syncPushTimer = null;
+  var syncStatus = { state: "idle", lastSyncAt: null };
+
+  function saveSyncMeta() {
+    try { localStorage.setItem(SYNC_META_KEY, JSON.stringify(syncMeta)); } catch (e) {}
+  }
+
+  function renderSyncUI() {
+    var linked = !!state.syncId;
+    syncNotLinked.classList.toggle("hidden", linked);
+    syncLinked.classList.toggle("hidden", !linked);
+    syncConnectBtn.classList.toggle("hidden", linked);
+    syncDisconnectBtn.classList.toggle("hidden", !linked);
+    syncSettingsBtn.classList.toggle("configured", linked);
+    if (linked) {
+      syncCodeDisplay.value = state.syncId;
+      var label = syncStatus.state === "syncing" ? "Sincronizando…" :
+        syncStatus.state === "error" ? "Não foi possível sincronizar agora. Vai tentar de novo em breve." :
+        syncStatus.lastSyncAt ? "Sincronizado" : "Conectado";
+      syncStatusText.textContent = label;
+      syncStatusText.classList.toggle("error", syncStatus.state === "error");
+    }
+  }
+
+  function openSyncSheet() {
+    syncCodeInput.value = "";
+    syncErrorText.classList.add("hidden");
+    renderSyncUI();
+    syncSheetOverlay.classList.add("open");
+  }
+  function closeSyncSheet() {
+    syncSheetOverlay.classList.remove("open");
+  }
+
+  function syncPayload() {
+    return { tasks: state.tasks, calendarIcsUrl: state.calendarIcsUrl, updatedAt: Date.now() };
+  }
+
+  function scheduleSyncPush() {
+    if (!state.syncId) return;
+    clearTimeout(syncPushTimer);
+    syncPushTimer = setTimeout(pushSync, SYNC_PUSH_DEBOUNCE_MS);
+  }
+
+  function pushSync() {
+    if (!state.syncId) return;
+    syncStatus.state = "syncing";
+    renderSyncUI();
+    var payload = syncPayload();
+    fetch(SYNC_API + "/" + state.syncId, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("push failed");
+        syncMeta.lastKnownUpdatedAt = payload.updatedAt;
+        saveSyncMeta();
+        syncStatus.state = "idle";
+        syncStatus.lastSyncAt = Date.now();
+        renderSyncUI();
+      })
+      .catch(function () {
+        syncStatus.state = "error";
+        renderSyncUI();
+      });
+  }
+
+  function pullSync(onDone) {
+    if (!state.syncId) { if (onDone) onDone(false); return; }
+    fetch(SYNC_API + "/" + state.syncId)
+      .then(function (res) {
+        if (!res.ok) throw new Error("pull failed");
+        return res.json();
+      })
+      .then(function (remote) {
+        var changed = false;
+        if (remote && typeof remote.updatedAt === "number" && remote.updatedAt > (syncMeta.lastKnownUpdatedAt || 0)) {
+          state.tasks = Array.isArray(remote.tasks) ? remote.tasks : [];
+          state.tasks.forEach(function (t) { if (!t.date) t.date = todayStr(); });
+          saveTasksLocal();
+          if (typeof remote.calendarIcsUrl === "string" && remote.calendarIcsUrl !== state.calendarIcsUrl) {
+            state.calendarIcsUrl = remote.calendarIcsUrl;
+            try {
+              if (state.calendarIcsUrl) localStorage.setItem(CALENDAR_URL_KEY, state.calendarIcsUrl);
+              else localStorage.removeItem(CALENDAR_URL_KEY);
+            } catch (e) {}
+            loadCalendar(true);
+          }
+          syncMeta.lastKnownUpdatedAt = remote.updatedAt;
+          saveSyncMeta();
+          renderAll();
+          changed = true;
+        }
+        syncStatus.state = "idle";
+        syncStatus.lastSyncAt = Date.now();
+        renderSyncUI();
+        if (onDone) onDone(changed);
+      })
+      .catch(function () {
+        syncStatus.state = "error";
+        renderSyncUI();
+        if (onDone) onDone(false);
+      });
+  }
+
+  function createSyncCode() {
+    syncStatus.state = "syncing";
+    renderSyncUI();
+    var payload = syncPayload();
+    fetch(SYNC_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("create failed");
+        var location = res.headers.get("Location") || "";
+        var id = location.split("/").pop();
+        if (!id) throw new Error("no id");
+        state.syncId = id;
+        try { localStorage.setItem(SYNC_ID_KEY, id); } catch (e) {}
+        syncMeta.lastKnownUpdatedAt = payload.updatedAt;
+        saveSyncMeta();
+        syncStatus.state = "idle";
+        syncStatus.lastSyncAt = Date.now();
+        renderSyncUI();
+      })
+      .catch(function () {
+        syncStatus.state = "error";
+        renderSyncUI();
+      });
+  }
+
+  function connectSyncCode(code) {
+    if (!code) return;
+    syncErrorText.classList.add("hidden");
+    fetch(SYNC_API + "/" + code)
+      .then(function (res) {
+        if (!res.ok) throw new Error("invalid code");
+        return res.json();
+      })
+      .then(function (remote) {
+        state.syncId = code;
+        try { localStorage.setItem(SYNC_ID_KEY, code); } catch (e) {}
+        syncMeta.lastKnownUpdatedAt = 0;
+        saveSyncMeta();
+        syncSettingsBtn.classList.add("configured");
+        pullSync(function () {
+          closeSyncSheet();
+        });
+      })
+      .catch(function () {
+        syncErrorText.textContent = "Código inválido ou sem conexão.";
+        syncErrorText.classList.remove("hidden");
+      });
+  }
+
+  syncSettingsBtn.addEventListener("click", openSyncSheet);
+  syncSheetCancel.addEventListener("click", closeSyncSheet);
+  syncSheetOverlay.addEventListener("click", function (e) {
+    if (e.target === syncSheetOverlay) closeSyncSheet();
+  });
+  syncCreateBtn.addEventListener("click", createSyncCode);
+  syncConnectBtn.addEventListener("click", function () {
+    connectSyncCode(syncCodeInput.value.trim());
+  });
+  syncCopyBtn.addEventListener("click", function () {
+    syncCodeDisplay.select();
+    var copied = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(syncCodeDisplay.value).then(function () { copied = true; }).catch(function () {});
+    }
+    try { if (!copied) document.execCommand("copy"); } catch (e) {}
+  });
+  syncDisconnectBtn.addEventListener("click", function () {
+    state.syncId = "";
+    try { localStorage.removeItem(SYNC_ID_KEY); } catch (e) {}
+    clearTimeout(syncPushTimer);
+    syncStatus.state = "idle";
+    syncStatus.lastSyncAt = null;
+    syncSettingsBtn.classList.remove("configured");
+    closeSyncSheet();
+  });
+
+  if (state.syncId) { syncSettingsBtn.classList.add("configured"); pullSync(); }
+  setInterval(function () {
+    if (!document.hidden && state.syncId) pullSync();
+  }, SYNC_POLL_INTERVAL_MS);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && state.syncId) pullSync();
   });
 
   // ---- Delete (drag-to-trash only) ----
