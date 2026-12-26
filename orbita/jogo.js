@@ -21,7 +21,8 @@
   var ultimoNivel = null;
 
   function $(id) { return document.getElementById(id); }
-  function read(k, fallback) { try { return JSON.parse(localStorage.getItem(k)) || fallback; } catch (e) { return fallback; } }
+  // "false" é um valor válido (som desligado); só o que não existe usa o padrão
+  function read(k, fallback) { try { var v = JSON.parse(localStorage.getItem(k)); return v === null ? fallback : v; } catch (e) { return fallback; } }
   function write(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
   function hoje() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
   var calmo = function () { return window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches; };
@@ -248,7 +249,10 @@
 
   function somBotao() {
     var on = read(SOM, true) !== false;
-    $("soundToggle").textContent = on ? "🔊" : "🔇";
+    var alto = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/>';
+    $("soundToggle").innerHTML = alto + (on ? '<path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>' : '<path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/>') + "</svg>";
+    $("soundToggle").classList.toggle("ligado", on);
+    $("soundToggle").setAttribute("aria-pressed", on ? "true" : "false");
     $("soundToggle").setAttribute("aria-label", on ? "Desligar som" : "Ligar som");
   }
 
@@ -284,7 +288,8 @@
       $("soundToggle").addEventListener("click", function () {
         write(SOM, read(SOM, true) === false);
         somBotao();
-        tocar([784]);
+        tocar([659, 988]);
+        if (window.aviso) window.aviso(read(SOM, true) === false ? "🔇 Som desligado" : "🔊 Som ligado");
       });
       $("importBtn").addEventListener("click", function () { abrir("importSheetOverlay"); });
       $("rewardOk").addEventListener("click", function () { $("reward").classList.add("hidden"); });
